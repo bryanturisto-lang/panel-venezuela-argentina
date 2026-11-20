@@ -1180,8 +1180,8 @@
   }
 
   // ---- Imágenes ----
-  async function decodificarImagen(archivo) {
-    if (window.createImageBitmap) { try { return await createImageBitmap(archivo); } catch (e) { /* se prueba con <img> */ } }
+  async function decodificarImagen(archivo, sinBitmap) {
+    if (window.createImageBitmap && !sinBitmap) { try { return await createImageBitmap(archivo); } catch (e) { /* se prueba con <img> */ } }
     return await new Promise((ok, mal) => {
       const url = URL.createObjectURL(archivo); const img = new Image();
       img.onload = () => { URL.revokeObjectURL(url); ok(img); };
@@ -1189,30 +1189,53 @@
       img.src = url;
     });
   }
-  async function comprimirImagen(archivo, ladoMax = COMPROBANTE_LADO_MAX, calidad = COMPROBANTE_CALIDAD) {
-    let img;
-    try { img = await decodificarImagen(archivo); }
-    catch (e) {
-      if (/heic|heif/i.test(archivo.type || '') || /\.hei[cf]$/i.test(archivo.name || '')) throw new Error('La foto está en formato HEIC del iPhone, que este navegador no abre. Haz una captura de pantalla de esa foto y sube la captura.');
-      throw new Error('El archivo no se pudo abrir como imagen. Prueba con una captura de pantalla (PNG o JPG).');
+  // Algunos celulares/navegadores (ahorro de datos, protección de privacidad, poca memoria) dibujan la
+  // imagen EN BLANCO al achicarla: así llegaban comprobantes blancos y la IA rechazaba la captura.
+  // Por eso se revisa el resultado; si salió en blanco se prueba otra forma de abrirla y, si tampoco,
+  // se envía el archivo original (si no pesa demasiado).
+  function lienzoEnBlanco(lienzo) {
+    try {
+      const d = lienzo.getContext('2d').getImageData(0, 0, lienzo.width, lienzo.height).data;
+      const paso = Math.max(4, Math.floor(d.length / 4 / 4000) * 4);
+      for (let i = 0; i < d.length; i += paso) if (d[i] < 245 || d[i + 1] < 245 || d[i + 2] < 245) return false;
+      return true;
+    } catch (e) { return false; }   // si el navegador (p. ej. Safari) no deja revisarlo, se confía en el dibujo como antes
+  }
+  function leerOriginal(archivo) {
+    return new Promise((ok, mal) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.onerror = () => mal(r.error); r.readAsDataURL(archivo); });
+  }
+  async function comprimirImagen(archivo, ladoMax = COMPROBANTE_LADO_MAX, calidad = COMPROBANTE_CALIDAD, maxOriginal = 1000000) {
+    // 1) normal; 2) con <img> y dibujo por CPU; 3) bitmap y dibujo por CPU. Algunos Android con Chrome dibujan
+    // en blanco con la tarjeta gráfica: willReadFrequently obliga a dibujar sin ella.
+    for (const [sinBitmap, porCpu] of [[false, false], [true, true], [false, true]]) {
+      let img;
+      try { img = await decodificarImagen(archivo, sinBitmap); }
+      catch (e) {
+        if (sinBitmap || porCpu) continue;
+        if (/heic|heif/i.test(archivo.type || '') || /\.hei[cf]$/i.test(archivo.name || '')) throw new Error('La foto está en formato HEIC del iPhone, que este navegador no abre. Haz una captura de pantalla de esa foto y sube la captura.');
+        throw new Error('El archivo no se pudo abrir como imagen. Prueba con una captura de pantalla (PNG o JPG).');
+      }
+      const ancho = img.width, alto = img.height;
+      if (!ancho || !alto) { if (img.close) img.close(); continue; }
+      const escala = Math.min(1, ladoMax / Math.max(ancho, alto));
+      const lienzo = document.createElement('canvas');
+      lienzo.width = Math.max(1, Math.round(ancho * escala)); lienzo.height = Math.max(1, Math.round(alto * escala));
+      const ctx = porCpu ? lienzo.getContext('2d', { willReadFrequently: true }) : lienzo.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, lienzo.width, lienzo.height);   // sin fondo, un PNG transparente queda negro
+      ctx.drawImage(img, 0, 0, lienzo.width, lienzo.height);
+      if (img.close) img.close();
+      if (!lienzoEnBlanco(lienzo)) return lienzo.toDataURL('image/jpeg', calidad);
     }
-    const ancho = img.width, alto = img.height;
-    if (!ancho || !alto) throw new Error('La imagen llegó vacía. Vuelve a hacer la captura.');
-    const escala = Math.min(1, ladoMax / Math.max(ancho, alto));
-    const lienzo = document.createElement('canvas');
-    lienzo.width = Math.max(1, Math.round(ancho * escala)); lienzo.height = Math.max(1, Math.round(alto * escala));
-    const ctx = lienzo.getContext('2d');
-    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, lienzo.width, lienzo.height);   // sin fondo, un PNG transparente queda negro
-    ctx.drawImage(img, 0, 0, lienzo.width, lienzo.height);
-    if (img.close) img.close();
-    return lienzo.toDataURL('image/jpeg', calidad);
+    // Las dos formas salieron en blanco: va el archivo tal cual.
+    if (/^image\/(jpeg|png|webp)$/.test(archivo.type || '') && archivo.size <= maxOriginal) return await leerOriginal(archivo);
+    throw new Error('Tu teléfono entrega la imagen en blanco y la captura pesa demasiado para subirla tal cual. Recorta la captura (solo el chat) y vuelve a subirla.');
   }
   // La captura de un lead erróneo va más grande: la lee la IA.
   async function comprimirEvidencia(archivo) {
     // 1568 px es lo más grande que la IA mira sin reducir: así lee mejor los textos chicos del chat.
-    let d = await comprimirImagen(archivo, 1568, 0.85);
-    if (d.length > 1400000) d = await comprimirImagen(archivo, 1400, 0.78);
-    if (d.length > 1400000) d = await comprimirImagen(archivo, 1100, 0.7);
+    let d = await comprimirImagen(archivo, 1568, 0.85, 1000000);
+    if (d.length > 1400000) d = await comprimirImagen(archivo, 1400, 0.78, 1000000);
+    if (d.length > 1400000) d = await comprimirImagen(archivo, 1100, 0.7, 1000000);
     return d;
   }
 
@@ -1501,11 +1524,24 @@
     recargaPendiente = setTimeout(async () => {
       if (!miId || cargando) { if (miId) recargar(1500); return; }
       cargando = true;
-      try { await cargarDatos(); repintar(); }
-      catch (e) { console.error(e); avisar('No se pudieron actualizar los datos: ' + mensajeError(e), 'err'); }
-      finally { cargando = false; }
+      // En el celular una consulta puede quedar colgada para siempre (cambio de wifi a datos, pestaña dormida).
+      // Sin este límite "cargando" no se soltaba nunca y el panel dejaba de traer leads nuevos sin avisar.
+      let limite;
+      try {
+        await Promise.race([cargarDatos(), new Promise((_, mal) => { limite = setTimeout(() => mal(new Error('CARGA_COLGADA')), 30000); })]);
+        repintar();
+      }
+      catch (e) {
+        console.error(e);
+        if (e && e.message === 'CARGA_COLGADA') recargar(3000);
+        else avisar('No se pudieron actualizar los datos: ' + mensajeError(e), 'err');
+      }
+      finally { clearTimeout(limite); cargando = false; }
     }, ms);
   }
+  // Al volver a la pestaña o recuperar el internet se actualiza al momento (no espera al minuto).
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && miId) recargar(0); });
+  window.addEventListener('online', () => { if (miId) recargar(0); });
   const mensajeError = (e) => {
     const m = String((e && (e.message || e.error_description || e.details)) || e || 'error desconocido');
     if (/failed to fetch|network/i.test(m)) return 'sin conexión. Revisa el internet.';
@@ -2746,7 +2782,7 @@
     const zona = $('#zonaArchivos'); if (zona) zona.innerHTML = '<p><b>Subiendo el comprobante…</b></p>';
     try {
       const dato = await comprimirImagen(f);
-      if (dato.length > COMPROBANTE_MAX * 1.37) throw new Error('La imagen sigue siendo muy pesada. Haz una captura más pequeña.');
+      if (dato.length > 1400000) throw new Error('La imagen sigue siendo muy pesada. Haz una captura más pequeña.');
       const { data, error } = await sb.from('leads').update({ foto_contacto_url: dato, contactado_en: new Date().toISOString(), estado: 'contactado' }).eq('id', l.id).select('id');
       if (error) throw error;
       if (!data || !data.length) throw new Error(rol === 'asignador' ? 'Supabase no dejó guardarlo: falta correr el SQL 07 (permiso de la asignadora en todos los leads).' : 'Supabase no dejó guardarlo: el lead no es tuyo.');
