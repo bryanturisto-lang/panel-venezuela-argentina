@@ -790,8 +790,11 @@
   .seguimiento-hora.vencido { color: var(--coral); }
   @media (max-width: 420px) { .seguimiento-fila { grid-template-columns: 64px minmax(0, 1fr); } .seguimiento-fila .acc { grid-column: 1 / -1; } }
   .grupo-pausa + .grupo-pausa { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--linea-suave); }
-  .acciones-pausa { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
   .lista-pausa { list-style: none; margin: 2px 0 0 22px; padding: 0; font-size: 13px; color: var(--niebla-2); }
+  .estado-reparto { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; flex: none; user-select: none; border: 1px solid var(--linea); color: var(--niebla-2); background: var(--tinta-2); }
+  .estado-reparto.ok { color: var(--menta); background: color-mix(in srgb, var(--menta) 12%, transparent); border-color: color-mix(in srgb, var(--menta) 30%, transparent); }
+  .estado-reparto.pausa { color: var(--ambar); background: color-mix(in srgb, var(--ambar) 13%, transparent); border-color: color-mix(in srgb, var(--ambar) 32%, transparent); }
+  .pausa-fila { display: flex; align-items: center; gap: 10px; min-width: 0; }
   /* Con 4 botones de ruta el selector no cabe en teléfonos muy angostos: se desliza de lado. */
   @media (max-width: 400px) { .barra .segmentado { max-width: 100%; overflow-x: auto; scrollbar-width: none; } .barra .segmentado::-webkit-scrollbar { display: none; } .barra .segmentado button { flex-shrink: 0; padding: 5px 10px; } }
 </style>
@@ -1248,15 +1251,13 @@
   let miId = null;
   const urlsArchivos = {};
   const pausa = {};                 // "RUTA|GRUPO" -> { pausado, automatica, hasta } | { error }
-  // Cada botón de pausa cubre varias hojas, igual que en el panel v1 de VE/AR.
+  // Cada grupo de aviso cubre varias hojas, igual que en el panel v1 de VE/AR.
   // En Arg / Vzla el grupo VZLA es la parte de los asesores venezolanos.
   const GRUPOS_PAUSA = [
     { id: 'VE', titulo: 'Venezuela', objetivos: [{ ruta: 'VENEZUELA', grupo: 'TODOS', etiqueta: 'Venezuela' }, { ruta: 'ARGVZLA', grupo: 'VZLA', etiqueta: 'Arg / Vzla · asesores venezolanos' }] },
     { id: 'AR', titulo: 'Argentina y Arg / Vzla', objetivos: [{ ruta: 'ARGENTINA', grupo: 'TODOS', etiqueta: 'Argentina' }, { ruta: 'ARGVZLA', grupo: 'TODOS', etiqueta: 'Arg / Vzla (todos)' }] }
   ];
   const clavePausa = (o) => o.ruta + '|' + o.grupo;
-  let pausaOcupada = '';            // id del grupo que se está cambiando
-  let generacionPausa = 0;          // descarta lecturas que salieron antes de un cambio
   const miCupo = {};                // ruta -> { leads, cupo, restante, inhabilitado }
 
   const datosVacios = () => ({ usuarios: [], leads: [], reportes: [], ajustes: { activo: true, limiteDiario: 3, exigirCaptura: true, verificacionIA: 'apagada', modoLE: 'fijo', cupoDiario: null } });
@@ -1773,7 +1774,7 @@
       '<div class="acciones"><a class="btn btn-sec btn-chico" href="#/leads">Ver todos</a></div></header>' +
       (ahoraLista.length ? '<div class="lista-pases">' + ahoraLista.slice(0, 8).map(l => paseHtml(l, { conAsesor: veTodo() })).join('') + '</div>'
         : vacioHtml('Todo al día', 'Cuando entre un lead nuevo aparecerá aquí primero.')) +
-      '</section><div class="columna">' + (rol === 'asesor' ? turnoHtml() + leHtmlCorto() : (rol === 'asignador' ? pausaHtml() + turnoHtml() : '') + leHtmlCorto() + resumenEquipoHtml()) + '</div></div>';
+      '</section><div class="columna">' + pausaHtml() + (rol === 'asesor' ? turnoHtml() + leHtmlCorto() : (rol === 'asignador' ? turnoHtml() : '') + leHtmlCorto() + resumenEquipoHtml()) + '</div></div>';
   };
 
   let registrandoTurno = false;
@@ -1868,7 +1869,7 @@
     return '<section class="bloque" aria-labelledby="tEq"><header><h2 id="tEq">' + (t ? 'Orden del reparto · turno ' + t : 'Sin turno abierto') + '</h2><div class="acciones"><a class="btn btn-sec btn-chico" href="#/equipo">Ver turnos</a></div></header>' +
       (t ? bloques : '<p class="tenue">' + textoHorario() + '</p>') + '</section>';
   }
-  // Pausa del reparto automático: la guarda cada Apps Script (grupo TODOS de cada ruta).
+  // Estado del reparto automático: aviso de solo lectura (lo controla cada Apps Script).
   function estadoGrupoPausa(g) {
     const filas = g.objetivos.map(o => ({ o, p: pausa[clavePausa(o)] }));
     const leidas = filas.filter(f => f.p && !f.p.error);
@@ -1877,16 +1878,13 @@
     return { filas, modo };
   }
   function pausaHtml() {
-    const btn = (g, accion, texto, apagado) => '<button type="button" class="btn btn-sec btn-chico" data-accion="pausa" data-valor="' + g.id + '" data-modo="' + accion + '"' + (apagado ? ' disabled' : '') + '>' + texto + '</button>';
     return '<section class="bloque" aria-labelledby="tPausa"><header><h2 id="tPausa">Reparto automático</h2></header>' +
       GRUPOS_PAUSA.map(g => {
         const { filas, modo } = estadoGrupoPausa(g);
-        const apagado = !!pausaOcupada || modo === 'desconocido';
         const consultando = filas.some(f => !f.p);
-        const chip = pausaOcupada === g.id ? 'Guardando…' : { activo: 'Repartiendo', pausado: 'En pausa', parcial: 'Pausa parcial', desconocido: consultando ? 'Consultando…' : 'No se pudo leer' }[modo];
+        const etiqueta = { activo: 'Repartiendo', pausado: 'En pausa', parcial: 'Pausa parcial', desconocido: consultando ? 'Consultando…' : 'No se pudo leer' }[modo];
+        const clase = modo === 'activo' ? 'ok' : modo === 'desconocido' ? '' : 'pausa';
         const punto = modo === 'activo' ? 'ok' : modo === 'desconocido' ? '' : 'alerta';
-        const botones = modo === 'parcial' ? btn(g, 'pausar', 'Completar pausa', apagado) + btn(g, 'reanudar', 'Reanudar todo', apagado)
-          : modo === 'pausado' ? btn(g, 'reanudar', 'Reanudar', apagado) : btn(g, 'pausar', 'Pausar', apagado);
         const detalle = filas.map(f => {
           const p = f.p; let t;
           if (!p) t = 'consultando…';
@@ -1896,11 +1894,10 @@
           else t = 'repartiendo';
           return '<li>' + esc(f.o.etiqueta) + ' · ' + esc(t) + '</li>';
         }).join('');
-        return '<div class="grupo-pausa"><div class="linea-dato" style="align-items:center"><span><span class="punto ' + punto + '"></span> <b>' + esc(g.titulo) + '</b> · <span class="tenue">' + chip + '</span></span>' +
-          '<span class="acciones-pausa">' + botones + '</span></div><ul class="lista-pausa">' + detalle + '</ul></div>';
+        return '<div class="grupo-pausa"><div class="linea-dato" style="align-items:center"><span class="pausa-fila"><span class="punto ' + punto + '"></span><b>' + esc(g.titulo) + '</b></span>' +
+          '<span class="estado-reparto ' + clase + '">' + etiqueta + '</span></div><ul class="lista-pausa">' + detalle + '</ul></div>';
       }).join('') +
-      '<p class="ayuda">' + (Object.values(pausa).some(p => p && p.automatica) ? 'La pausa automática termina sola; “Reanudar” la salta solo por hoy. ' : '') + 'La pausa manual dura hasta que alguien la reanude.' +
-      (GRUPOS_PAUSA.some(g => estadoGrupoPausa(g).modo === 'parcial') ? ' Si un grupo quedó a medias, completa la pausa o reanuda todo.' : '') + '</p></section>';
+      '<p class="ayuda" style="margin-top:10px">El reparto se pausa y se reanuda automáticamente según el horario del sistema.</p></section>';
   }
   function leHtmlCorto() {
     if (veTodo()) {
@@ -3399,13 +3396,12 @@
       case 'turno-registrar':
         if ($('#lateral').classList.contains('abierto')) { $('#lateral').classList.remove('abierto'); $('#veloLateral').classList.remove('abierto'); }
         registrarseEnTurno(val ? [val] : null); break;
-      case 'pausa': cambiarPausa(val, b.dataset.modo); break;
       case 'anotar-turno': if (rol === 'asignador') modalAnotarTurno(); break;
       case 'rol-asignador': {
         const u = datos.usuarios.find(x => x.id === b.dataset.id); if (!u || u.id === miId || rol !== 'asignador') break;
         const hacer = u.rol !== 'asignador';
         abrirModal('<form class="formulario"><h2 id="modalTitulo">' + (hacer ? 'Hacer asignador a ' : 'Quitar el rol de asignador a ') + esc(u.nombre) + '</h2><p>' +
-          (hacer ? 'Podrá anotar y sacar asesores del turno, asignar rutas, bloquear, retirar, pausar el reparto y revisar los leads erróneos. Si tiene ruta, sigue atendiendo leads como siempre.'
+          (hacer ? 'Podrá anotar y sacar asesores del turno, asignar rutas, bloquear, retirar y revisar los leads erróneos. Si tiene ruta, sigue atendiendo leads como siempre.'
                  : 'Vuelve a ser asesor: solo ve sus propios leads. Sus rutas y su turno no cambian.') + '</p><p class="error-campo oculto" role="alert"></p>' + botonesModal(hacer ? 'Hacer asignador' : 'Quitar el rol') + '</form>', async () => {
           const { data, error } = await sb.from('asesores').update({ es_asignador: hacer }).eq('id', u.id).select('id');
           if (error) throw error;
@@ -3726,39 +3722,15 @@
     }));
     if (seccionActual() === 'inicio' && !$('#modal').classList.contains('abierto')) repintar();
   }
-  // Pausa del reparto: se leen todas las hojas de los grupos (una petición a la vez por script).
+  // Estado de pausa del reparto: se leen todas las hojas de los grupos (solo lectura).
   const objetivosPausa = () => { const vistos = {}; return GRUPOS_PAUSA.flatMap(g => g.objetivos).filter(o => !vistos[clavePausa(o)] && (vistos[clavePausa(o)] = true)); };
   const estadoDePausa = (resp) => resp && typeof resp.pausado === 'boolean' ? { pausado: resp.pausado, automatica: !!resp.automatica, hasta: resp.hasta || '' } : { error: true };
   const leerPausa = async (o) => { try { return estadoDePausa(await llamarAppsScript({ action: 'estadoPausa', grupo: o.grupo }, o.ruta)); } catch (e) { return { error: true }; } };
   async function consultarPausa() {
-    if (rol !== 'asignador' || pausaOcupada) return;
-    const gen = generacionPausa, objetivos = objetivosPausa();
+    const objetivos = objetivosPausa();
     const res = await Promise.all(objetivos.map(leerPausa));
-    if (pausaOcupada || gen !== generacionPausa) return;          // lectura vieja: se descarta
     objetivos.forEach((o, i) => { pausa[clavePausa(o)] = res[i]; });
     if (seccionActual() === 'inicio' && !$('#modal').classList.contains('abierto')) repintar();
-  }
-  async function cambiarPausa(idGrupo, accion) {
-    const g = GRUPOS_PAUSA.find(x => x.id === idGrupo);
-    if (!g || pausaOcupada || rol !== 'asignador' || !['pausar', 'reanudar'].includes(accion)) return;
-    const quiere = accion === 'pausar';
-    pausaOcupada = g.id; generacionPausa++; repintar();
-    const fallan = [];
-    try {
-      for (const o of g.objetivos) {
-        const p = pausa[clavePausa(o)];
-        if (p && !p.error && p.pausado === quiere && !p.automatica) continue;   // esa hoja ya está así
-        try { await llamarAppsScript({ action: accion, grupo: o.grupo, por: yo().nombre }, o.ruta); } catch (e) { /* se confirma leyendo */ }
-      }
-      // La escritura a veces se completa aunque la respuesta no llegue: lo que vale es lo que dice la hoja después.
-      for (const o of g.objetivos) {
-        const p = await leerPausa(o); pausa[clavePausa(o)] = p;
-        if (p.error || p.pausado !== quiere) fallan.push(o.etiqueta);
-      }
-    } finally { pausaOcupada = ''; generacionPausa++; }
-    if (fallan.length) avisar('No se pudo confirmar en: ' + fallan.join(', ') + '. Revisa el estado y vuelve a intentarlo.', 'err');
-    else avisar(g.titulo + ': ' + (quiere ? 'reparto en pausa.' : 'reparto reanudado.'));
-    repintar();
   }
 
   document.addEventListener('submit', (e) => {
